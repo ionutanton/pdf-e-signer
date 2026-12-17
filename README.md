@@ -4,7 +4,7 @@
 
 PDF e-Sign este o aplicație desktop pentru arhitecți și proiectanți care pregătesc documentații D.T.A.C., P.Th. sau ISU. Ai nevoie de un token cu driver PKCS#11 și de un certificat RSA. Documentele sunt procesate local.
 
-[Versiuni și descărcări](https://github.com/ionutanton/pdf-e-signer/releases) · [Instalare](#instalare) · [Semnarea unui lot](#semnarea-unui-lot) · [Documente deja semnate](#documente-deja-semnate)
+[Descarcă PDF e-Sign v1.03](https://github.com/ionutanton/pdf-e-signer/releases/tag/v1.03) · [Instalare](#instalare) · [Semnarea unui lot](#semnarea-unui-lot) · [Documente deja semnate](#documente-deja-semnate)
 
 ## Noutăți în v1.03
 
