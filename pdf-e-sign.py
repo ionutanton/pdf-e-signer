@@ -4,18 +4,18 @@ import threading
 import os
 import logging
 import datetime
-import traceback
+import queue
 import json
 import platform
 from pathlib import Path
-from dataclasses import dataclass
-from typing import Tuple
+from dataclasses import replace
 from PIL import Image, ImageTk
 import fitz  # PyMuPDF
 from tkinterdnd2 import DND_FILES, TkinterDnD
 
 import PyKCS11
-from endesive.pdf import cms
+from pdf_signing import SigningTask, fingerprint, prepare, sign_prepared
+from signature_layout import Viewport, render, stamp_pdf, widget_box
 from cryptography import x509
 from cryptography.hazmat.backends import default_backend
 
@@ -23,20 +23,9 @@ from cryptography.hazmat.backends import default_backend
 IS_WINDOWS = platform.system() == "Windows"
 
 # --- CONFIGURARE LOGGING ---
-logger = logging.getLogger()
-logger.setLevel(logging.DEBUG)
-formatter = logging.Formatter('%(asctime)s - %(levelname)s - %(message)s')
-
-if logger.hasHandlers():
-    logger.handlers.clear()
-
-file_handler = logging.FileHandler("app_debug.log", encoding="utf-8", mode='w')
-file_handler.setFormatter(formatter)
-logger.addHandler(file_handler)
-
-stream_handler = logging.StreamHandler()
-stream_handler.setFormatter(formatter)
-logger.addHandler(stream_handler)
+if __name__ == "__main__":
+    logging.basicConfig(filename="app_debug.log", encoding="utf-8", level=logging.WARNING,
+                        format="%(asctime)s - %(levelname)s - %(message)s")
 
 SETTINGS_FILE = "signature_settings.json"
 
@@ -91,11 +80,6 @@ else:
     }
     DEFAULT_DLL = "Alfasign / SafeNet (libeToken.so)"
 
-def hex_to_rgb(hex_str):
-    hex_str = hex_str.lstrip('#')
-    if len(hex_str) != 6: return [0.0, 0.0, 0.0]
-    return [int(hex_str[i:i+2], 16) / 255.0 for i in (0, 2, 4)]
-
 class HardwareTokenHSM:
     """Gestionarea Hardware-ului (PKCS#11) cu suport Universal Multi-Token"""
     
@@ -116,6 +100,7 @@ class HardwareTokenHSM:
         
         certs_info = []
         for slot in slots:
+            session = None
             try:
                 token_info = pkcs11.getTokenInfo(slot)
                 label = token_info.label.strip() if isinstance(token_info.label, str) else str(token_info.label)
@@ -141,9 +126,11 @@ class HardwareTokenHSM:
                         'cn': cn,
                         'cert_der': cert_bytes
                     })
-                session.closeSession()
             except Exception as e:
                 logging.warning(f"Eroare citire slot {slot}: {e}")
+            finally:
+                if session is not None:
+                    session.closeSession()
                 
         return certs_info
 
@@ -158,15 +145,22 @@ class HardwareTokenHSM:
             self.session.login(pin)
             logging.info("Autentificare hardware reușită pe token-ul țintă!")
         except PyKCS11.PyKCS11Error as e:
+            self.session.closeSession()
             raise Exception(f"Autentificare eșuată! PIN greșit pentru token-ul ales? Detalii: {e}")
 
+        try:
+            self._select_key(target_cka_id)
+        except Exception:
+            self.logout()
+            raise
+
+    def _select_key(self, target_cka_id):
         priv_keys = self.session.findObjects([
             (PyKCS11.CKA_CLASS, PyKCS11.CKO_PRIVATE_KEY), 
             (PyKCS11.CKA_ID, list(target_cka_id))
         ])
-        if not priv_keys:
-            self.logout()
-            raise Exception("Cheia privată nu a putut fi găsită. Posibil ca PIN-ul să fie pentru alt certificat.")
+        if len(priv_keys) != 1:
+            raise ValueError("Tokenul nu a returnat o singură cheie privată pentru certificat.")
         
         self.priv_key = priv_keys[0]
 
@@ -175,47 +169,22 @@ class HardwareTokenHSM:
             (PyKCS11.CKA_ID, list(target_cka_id))
         ])
         
-        if certs:
+        if len(certs) == 1:
             self.cert_der = bytes(self.session.getAttributeValue(certs[0], [PyKCS11.CKA_VALUE])[0])
         else:
-            self.logout()
-            raise Exception("Certificatul fizic nu a putut fi extras.")
+            raise ValueError("Certificatul din token nu poate fi identificat fără ambiguități.")
 
-    def certificate(self):
-        return self.cert_der, self.cert_der
-
-    def sign(self, *args):
-        try:
-            if len(args) == 3:
-                keyid, data, algo = args
-            else:
-                data, algo = args[0], args[1]
-                
-            logging.debug(f"Hardware token sign called. Algo={algo}, Data length={len(data)} bytes")
-
-            if algo == 'sha256':
-                mech = PyKCS11.Mechanism(PyKCS11.CKM_SHA256_RSA_PKCS, None)
-            else:
-                raise Exception(f"Algoritm nesuportat: {algo}")
-                
-            sig = self.session.sign(self.priv_key, data, mech)
-            return bytes(sig)
-        except Exception as e:
-            logging.error("Eroare la semnarea hardware", exc_info=True)
-            raise e
+    def sign(self, data, algo):
+        if algo != "sha256":
+            raise ValueError(f"Algoritm nesuportat: {algo}")
+        mech = PyKCS11.Mechanism(PyKCS11.CKM_SHA256_RSA_PKCS, None)
+        return bytes(self.session.sign(self.priv_key, data, mech))
 
     def logout(self):
         try:
             self.session.logout()
+        finally:
             self.session.closeSession()
-        except: pass
-
-
-@dataclass
-class SigningTask:
-    pdf_path: str
-    page_index: int
-    box: Tuple[int, int, int, int]
 
 
 class FileListWidget(tk.Frame):
@@ -334,7 +303,7 @@ class FileListWidget(tk.Frame):
 class PDFSignerApp(TkinterDnD.Tk):
     def __init__(self):
         super().__init__()
-        self.title("Semnătură Digitală PDF Pro")
+        self.title("Semnătură Digitală PDF Pro · v1.03")
         self.geometry("1300x850")
         self.configure(bg="#1a1a2e")
 
@@ -351,10 +320,17 @@ class PDFSignerApp(TkinterDnD.Tk):
         self.settings = self._load_settings()
         
         self._current_photoimg = None
-        self._page_pdf_size = (595, 842)
-        self._img_offset, self._img_scale = (0, 0), 1.0
+        self.viewport = self._drag_start = self._resize_job = None
+        self._busy = False
+        self._reading = False
+        self._source_hash = None
+        self._empty_fields = []
+        self._turn = 0
+        self.dll_combo_var.trace_add("write", self._reset_certificates)
+        self.protocol("WM_DELETE_WINDOW", self._close_app)
 
         self._build_ui()
+        self.cert_combo_var.trace_add("write", self._refresh_stamp)
         self._style_widgets()
         logging.info("Aplicația UI a pornit cu succes.")
 
@@ -364,14 +340,12 @@ class PDFSignerApp(TkinterDnD.Tk):
             try:
                 with open(SETTINGS_FILE, 'r', encoding='utf-8') as f:
                     loaded_settings = json.load(f)
-                    logging.info(f"Setări încărcate cu succes: {loaded_settings}")
                     return {**DEFAULT_SETTINGS, **loaded_settings}
             except Exception as e:
                 logging.error(f"Eroare la citirea JSON: {e}")
         return DEFAULT_SETTINGS.copy()
 
     def _save_settings(self, new_settings):
-        logging.info(f"Salvare setări semnătură în fișier: {new_settings}")
         self.settings = new_settings
         try:
             with open(SETTINGS_FILE, 'w', encoding='utf-8') as f:
@@ -399,7 +373,7 @@ class PDFSignerApp(TkinterDnD.Tk):
     def _build_ui(self):
         top = tk.Frame(self, bg="#0f3460", height=60)
         top.pack(fill="x")
-        tk.Label(top, text="✦ SEMNĂTURĂ DIGITALĂ PDF PRO", font=("Segoe UI", 16, "bold"), bg="#0f3460", fg="#eaeaea").pack(side="left", padx=20)
+        tk.Label(top, text="✦ SEMNĂTURĂ DIGITALĂ PDF PRO    v1.03", font=("Segoe UI", 16, "bold"), bg="#0f3460", fg="#eaeaea").pack(side="left", padx=20)
 
         def open_support_link():
             logging.info("Buton apăsat: open_support_link (Susține proiectul)")
@@ -464,14 +438,10 @@ class PDFSignerApp(TkinterDnD.Tk):
         self.cert_combo["menu"].config(bg="#1a1a2e", fg="#eaeaea")
         self.cert_combo.pack(fill="x", padx=15, pady=(0,10))
 
-        tk.Label(self.sidebar, text="PIN Token:", font=("Segoe UI", 9, "bold"), bg="#16213e", fg="#eaeaea").pack(anchor="w", padx=15)
-        self.pin_entry = tk.Entry(self.sidebar, textvariable=self.pin_var, show="*", bg="#1a1a2e", fg="#4ade80", bd=0, highlightthickness=1, font=("Segoe UI", 12))
-        self.pin_entry.pack(fill="x", padx=15, pady=5)
-
-        tk.Label(self.sidebar, text="Progress bar:", font=("Segoe UI", 9, "bold"), bg="#16213e", fg="#eaeaea").pack(anchor="w", padx=15)
+        tk.Label(self.sidebar, text="Progres lot", font=("Segoe UI", 9, "bold"), bg="#16213e", fg="#eaeaea").pack(anchor="w", padx=15)
         self.p_bar = ttk.Progressbar(self.sidebar, variable=self.progress_val, maximum=100)
         self.p_bar.pack(fill="x", padx=15, pady=(2, 20))
-        self.btn_sign = tk.Button(self.sidebar, text="⚡ APLICĂ SEMNĂTURĂ BATCH", command=self._start_batch, font=("Segoe UI", 10, "bold"), bg="#e94560", fg="#eaeaea", bd=0, pady=15, cursor="hand2")
+        self.btn_sign = tk.Button(self.sidebar, text="VERIFICĂ LOTUL ȘI SEMNEAZĂ", command=self._start_batch, font=("Segoe UI", 10, "bold"), bg="#e94560", fg="#eaeaea", bd=0, pady=15, cursor="hand2")
         self.btn_sign.pack(fill="x", padx=15)
 
         self.c_area = tk.Frame(container, bg="#1a1a2e")
@@ -494,8 +464,15 @@ class PDFSignerApp(TkinterDnD.Tk):
         tk.Button(self.page_frame, text="Urm. ▶", command=self._page_next, bg="#0f3460", fg="#eaeaea", bd=0, padx=5).pack(side="left", padx=2)
         tk.Button(self.page_frame, text="Ultima ⏭", command=self._page_last, bg="#0f3460", fg="#eaeaea", bd=0, padx=5).pack(side="left", padx=2)
 
+        self.turn_btn = tk.Button(self.page_frame, text="↻ Semnătură 0°", command=self._rotate_stamp,
+                                  bg="#0f3460", fg="white", bd=0, padx=8)
+        self.turn_btn.pack(side="right")
+        self.status = tk.StringVar(value="Adăugați un PDF și trasați chenarul pe pagină.")
+        tk.Label(self.c_area, textvariable=self.status, bg="#16213e", fg="#eaeaea",
+                 anchor="w", padx=10, pady=6, wraplength=780).pack(side="bottom", fill="x")
         self.canvas = tk.Canvas(self.c_area, bg="#2d2d2d", bd=0, highlightthickness=0, cursor="crosshair")
         self.canvas.pack(fill="both", expand=True)
+        self.canvas.bind("<Configure>", self._schedule_resize)
         self.canvas.bind("<ButtonPress-1>", self._on_mouse_press)
         self.canvas.bind("<B1-Motion>", self._on_mouse_drag)
         self.canvas.bind("<ButtonRelease-1>", self._on_mouse_release)
@@ -511,23 +488,47 @@ class PDFSignerApp(TkinterDnD.Tk):
             elif event.num == 5 or event.delta < 0:
                 self._page_next()
 
+    def _close_app(self):
+        if not self._busy and not self._reading:
+            self.destroy()
+
+    def _reset_certificates(self, *args):
+        self.cert_mapping.clear()
+        self.cert_combo_var.set("")
+        self.cert_combo["menu"].delete(0, "end")
+
     def _list_token_certs(self):
-        logging.info("Buton apăsat: _list_token_certs (Căutare certificate pe token)")
+        if self._busy or self._reading:
+            return
+        self._reset_certificates()
+        self._reading = True
         dll_path = self._get_active_dll_path()
-        logging.info(f"Se caută certificate folosind driver-ul: {dll_path}")
-        self.cert_combo_var.set("Caut pe porturile USB...")
-        
+        self.cert_combo_var.set("Caut certificate...")
+        results = queue.Queue()
+
         def fetch():
             try:
-                certs = HardwareTokenHSM.list_all_certificates(dll_path)
-                logging.info(f"S-au găsit {len(certs)} certificate pe token.")
-                self.after(0, lambda: self._update_cert_dropdown(certs))
-            except Exception as e:
-                logging.error(f"Eroare apărută în timpul căutării token-ului: {e}", exc_info=True)
-                self.after(0, lambda err=str(e): messagebox.showerror("Eroare Driver/Hardware", f"Verifică dacă driver-ul DLL/SO e corect și token-ul e în PC.\n\nDetalii: {err}"))
-                self.after(0, lambda: self.cert_combo_var.set(""))
+                results.put(HardwareTokenHSM.list_all_certificates(dll_path))
+            except Exception as exc:
+                results.put(exc)
+
+        def finish():
+            try:
+                result = results.get_nowait()
+            except queue.Empty:
+                self.after(60, finish)
+                return
+            self._reading = False
+            self.cert_combo_var.set("")
+            if dll_path != self._get_active_dll_path():
+                return
+            if isinstance(result, Exception):
+                messagebox.showerror("Eroare driver", str(result))
+            else:
+                self._update_cert_dropdown(result)
 
         threading.Thread(target=fetch, daemon=True).start()
+        finish()
 
     def _update_cert_dropdown(self, certs):
         self.cert_mapping.clear()
@@ -539,9 +540,9 @@ class PDFSignerApp(TkinterDnD.Tk):
             return
 
         for c in certs:
-            hex_id = bytes(c['cka_id']).hex()[:6].upper()
-            display_name = f"{c['cn']} ({c['token_label']}) [{hex_id}]"
-            self.cert_mapping[display_name] = {'slot': c['slot'], 'cka_id': c['cka_id']}
+            hex_id = fingerprint(c['cert_der']).hex()[:12].upper()
+            display_name = f"{c['cn']} ({c['token_label']}, slot {c['slot']}) [{hex_id}]"
+            self.cert_mapping[display_name] = c
 
         for name in self.cert_mapping.keys():
             menu.add_command(label=name, command=lambda v=name: self.cert_combo_var.set(v))
@@ -549,6 +550,8 @@ class PDFSignerApp(TkinterDnD.Tk):
 
     # --- GUI SETĂRI ASPECT ---
     def _open_settings_dialog(self):
+        if self._busy:
+            return
         logging.info("Buton apăsat: _open_settings_dialog (Setări aspect semnătură)")
         diag = tk.Toplevel(self)
         diag.title("Personalizare Semnătură")
@@ -592,9 +595,8 @@ class PDFSignerApp(TkinterDnD.Tk):
                 var.set(color[1])
             update_preview()
 
-        def save():
-            logging.info("Buton apăsat: save (Salvează setări)")
-            new_s = {
+        def form_settings():
+            return {
                 "contact": v_contact.get(), "location": v_location.get(), "reason": v_reason.get(),
                 "border": v_border.get(), "bg_color": v_bg.get(), "outline_color": v_out.get(),
                 "display_cn": v_d_cn.get(), "display_date": v_d_date.get(), 
@@ -604,7 +606,15 @@ class PDFSignerApp(TkinterDnD.Tk):
                 "lbl_loc": v_lbl_loc.get(), "lbl_contact": v_lbl_contact.get(),
                 "use_image": v_use_img.get(), "image_path": v_img_path.get()
             }
+        def save():
+            try:
+                new_s = form_settings()
+                stamp_pdf(240, 110, new_s, "TEST", datetime.datetime.now())
+            except Exception as exc:
+                messagebox.showwarning("Verificați setările", str(exc), parent=diag)
+                return
             self._save_settings(new_s)
+            self._refresh_stamp()
             diag.destroy()
 
         left_f = tk.Frame(diag, bg="#1a1a2e")
@@ -686,226 +696,248 @@ class PDFSignerApp(TkinterDnD.Tk):
 
         def update_preview(*args):
             cvs_preview.delete("all")
-            bg_c = v_bg.get()
-            out_c = v_out.get()
-            bw = v_border.get()
-            f_size = v_fontsize.get()
-            
-            pad_out = 15
-            box_w = 320
-            box_h = 170
-            cvs_preview.create_rectangle(pad_out, pad_out, pad_out + box_w, pad_out + box_h, fill=bg_c, outline=out_c, width=bw)
-            
-            img_offset_x = 0
-            if v_use_img.get() and os.path.exists(v_img_path.get()):
-                try:
-                    pil_img = Image.open(v_img_path.get())
-                    ph = box_h - 10
-                    pw = int(ph * (pil_img.width / pil_img.height))
-                    pil_img = pil_img.resize((pw, ph), Image.LANCZOS)
-                    diag._preview_logo = ImageTk.PhotoImage(pil_img)
-                    cvs_preview.create_image(pad_out + 5, pad_out + 5, anchor="nw", image=diag._preview_logo)
-                    img_offset_x = pw + 10 
-                except: pass
-
-            def cln(lbl):
-                return lbl.strip() + " " if lbl.strip() else ""
-
-            lines = []
-            if v_d_cn.get(): lines.append(cln(v_lbl_cn.get()) + "NUME PRENUME TITULAR")
-            if v_d_date.get(): lines.append(cln(v_lbl_date.get()) + datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
-            if v_d_reason.get(): lines.append(cln(v_lbl_reason.get()) + v_reason.get())
-            if v_d_loc.get(): lines.append(cln(v_lbl_loc.get()) + v_location.get())
-            if v_d_cont.get(): lines.append(cln(v_lbl_contact.get()) + v_contact.get())
-            
-            text_str = "\n".join(lines)
-            
-            pad_left = pad_out + 5 + img_offset_x
-            pad_right = pad_out + box_w - 5
-            
-            anchor_p = "nw"
-            x_pos = pad_left
-            if v_textalign.get() == "center":
-                anchor_p = "n"
-                x_pos = pad_left + (pad_right - pad_left) / 2
-            elif v_textalign.get() == "right":
-                anchor_p = "ne"
-                x_pos = pad_right
-
-            safe_size = min(max(f_size, 6), 24)
-            cvs_preview.create_text(x_pos, pad_out + 10, anchor=anchor_p, text=text_str, fill=out_c, font=("Arial", safe_size), justify=v_textalign.get())
+            try:
+                settings = form_settings()
+                pdf = stamp_pdf(240, 110, settings, "NUME PRENUME", datetime.datetime.now())
+                with fitz.open(stream=pdf, filetype="pdf") as doc:
+                    p = doc[0]
+                    img = render(p, p.rect, 330, 180)
+                diag._preview_logo = ImageTk.PhotoImage(img)
+                cvs_preview.create_image(175, 100, image=diag._preview_logo)
+            except Exception as exc:
+                cvs_preview.create_text(175, 100, width=310, fill="#932330", text=str(exc))
 
         for var in (v_reason, v_location, v_contact, v_border, v_bg, v_out, v_d_cn, v_d_date, v_d_reason, v_d_loc, v_d_cont, v_fontsize, v_textalign, v_lbl_cn, v_lbl_date, v_lbl_reason, v_lbl_loc, v_lbl_contact, v_use_img, v_img_path):
             var.trace_add("write", update_preview)
             
         update_preview()
 
-    # --- EXECUȚIE SEMNARE ---
-    def _execute_sign(self, task: SigningTask, hsm: HardwareTokenHSM):
-        logging.debug(f"Executing sign for PDF={task.pdf_path}, Page={task.page_index}, Box={task.box}")
-        input_path = os.path.normpath(task.pdf_path)
-        output_dir = os.path.join(os.path.dirname(input_path), "Semnate")
-        if not os.path.exists(output_dir): 
-            os.makedirs(output_dir)
-        output_path = os.path.join(output_dir, f"{Path(input_path).stem}_semnat.pdf")
+    # Lucrul cu PDF-uri rulează într-un singur fir pe durata lotului.
+    # Actualizările Tk rămân exclusiv în firul interfeței.
+    def _worker(self, items, process, done, token_args=None):
+        events = queue.Queue()
+        self.progress_val.set(0)
+        self._working = True
 
-        ui_x1, ui_y1, ui_x2, ui_y2 = task.box
-        
-        temp_doc = fitz.open(input_path)
-        temp_page = temp_doc.load_page(task.page_index)
-        
-        box_v = fitz.Rect(ui_x1, ui_y1, ui_x2, ui_y2)
-        
-        # 1. Calculăm geometria în SPAȚIUL VIZUAL (unde x/y merg perfect cu UI-ul)
-        bg_r, bg_g, bg_b = hex_to_rgb(self.settings["bg_color"])
-        out_r, out_g, out_b = hex_to_rgb(self.settings["outline_color"])
-        bg_color = (bg_r, bg_g, bg_b)
-        border_color = (out_r, out_g, out_b)
-        
-        img_offset_w = 0
-        pad = 4
-        img_rect_v = None
-        if self.settings.get("use_image") and os.path.exists(self.settings.get("image_path")):
-            img_rect_v = fitz.Rect(box_v.x0 + pad, box_v.y0 + pad, box_v.x0 + box_v.width / 2 - pad, box_v.y1 - pad)
-            img_offset_w = box_v.width / 2
-
-        text_rect_v = fitz.Rect(box_v.x0 + img_offset_w + 2, box_v.y0 + 2, box_v.x1 - 2, box_v.y1 - 2)
-
-        # 2. Transformăm totul în SPAȚIUL UNROTATED (Neserotit) intern al PyMuPDF
-        derot = temp_page.derotation_matrix
-        rotation = temp_page.rotation
-        
-        border_rect = box_v * derot
-        img_rect = img_rect_v * derot if img_rect_v else None
-        text_rect = text_rect_v * derot
-
-        # 3. Desenăm folosind parametrul rotate pentru a compensa rotația viewer-ului
-        temp_page.draw_rect(border_rect, color=border_color, fill=bg_color, width=self.settings["border"])
-        
-        if img_rect:
+        def run():
+            token = None
             try:
-                temp_page.insert_image(img_rect, filename=self.settings["image_path"], keep_proportion=True, rotate=rotation)
-            except Exception as e:
-                logging.warning(f"Nu s-a putut procesa imaginea: {e}")
+                if token_args is not None:
+                    token = HardwareTokenHSM(*token_args)
+                for item in items:
+                    try:
+                        result = process(item, token)
+                    except Exception as exc:
+                        result = exc
+                    events.put(("item", item, result))
+            except Exception as exc:
+                events.put(("error", None, exc))
+            finally:
+                if token:
+                    try:
+                        token.logout()
+                    except Exception as exc:
+                        events.put(("error", None, exc))
+                events.put(("done", None, None))
 
-        fs = self.settings["fontsize"]
-        align_str = self.settings["textalign"]
-        align = fitz.TEXT_ALIGN_LEFT
-        if align_str == "center":
-            align = fitz.TEXT_ALIGN_CENTER
-        elif align_str == "right":
-            align = fitz.TEXT_ALIGN_RIGHT
-            
-        raw_date = datetime.datetime.now(datetime.timezone.utc).strftime("D:%Y%m%d%H%M%S+00'00'")
-        viz_date = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        results, errors = [], []
 
-        cert_obj = x509.load_der_x509_certificate(hsm.cert_der, default_backend())
-        try:
-            cn_name = cert_obj.subject.get_attributes_for_oid(x509.NameOID.COMMON_NAME)[0].value
-        except:
-            cn_name = "Semnătură Necunoscută"
-
-        def cln(lbl):
-            return lbl.strip() + " " if lbl.strip() else ""
-
-        lines = []
-        if self.settings["display_cn"]: lines.append(cln(self.settings["lbl_cn"]) + cn_name)
-        if self.settings["display_date"]: lines.append(cln(self.settings["lbl_date"]) + viz_date)
-        if self.settings["display_reason"]: lines.append(cln(self.settings["lbl_reason"]) + self.settings["reason"])
-        if self.settings["display_location"]: lines.append(cln(self.settings["lbl_loc"]) + self.settings["location"])
-        if self.settings["display_contact"]: lines.append(cln(self.settings["lbl_contact"]) + self.settings["contact"])
-        
-        text_str = "\n".join(lines)
-        
-        temp_page.insert_textbox(text_rect, text_str, fontsize=fs, color=border_color, align=align, rotate=rotation)
-
-        # Salvăm modificările vizuale în memorie
-        datau = temp_doc.tobytes()
-        
-        # Calculăm poziția matematică a câmpului criptografic invizibil
-        box_user = box_v * temp_page.derotation_matrix * (~temp_page.transformation_matrix)
-        signaturebox = (box_user.x0, box_user.y0, box_user.x1, box_user.y1)
-        temp_doc.close()
-
-        # 2. GENERĂM SEMNĂTURA CRIPTOGRAFICĂ CU ASPECT INVIZIBIL
-        dct = {
-            "aligned": 0,
-            "sigflags": 3,
-            "sigflagsft": 132,
-            "sigpage": task.page_index,
-            "auto_sigfield": True,
-            "signaturebox": signaturebox,
-            "signform": False,
-            "contact": self.settings["contact"],
-            "location": self.settings["location"],
-            "signingdate": raw_date,   
-            "reason": self.settings["reason"],
-            # Lăsăm endesive să facă doar widget-ul transparent, desenul real a fost făcut mai sus!
-            "signature_manual": []
-        }
-
-        logging.debug(f"Signing dictionary (dct) parameters: {dct}")
-        datas = cms.sign(datau, dct, None, cert_obj, (), 'sha256', hsm=hsm)
-        logging.debug(f"Signature generated for {input_path}")
-
-        with open(output_path, 'wb') as f:
-            f.write(datau)
-            f.write(datas)
-
-    def _run_batch(self, pin, dll_path, target_slot, target_cka_id):
-        logging.debug(f"Running batch sign. Total tasks: {len(self.tasks)}, DLL: {dll_path}, Slot: {target_slot}, CKA_ID: {target_cka_id}")
-        total = len(self.tasks)
-        hsm = None
-        try:
-            hsm = HardwareTokenHSM(dll_path, pin, target_slot, target_cka_id)
-            
-            errors = []
-            for i, t in enumerate(self.tasks):
+        def poll():
+            while True:
                 try:
-                    self._execute_sign(t, hsm)
-                    self.after(0, lambda p=t.pdf_path: self._update_ui_list(p, "✓"))
-                except Exception as e:
-                    self.after(0, lambda p=t.pdf_path: self._update_ui_list(p, "✗"))
-                    logging.error(f"Eroare fișier: {e}")
-                    errors.append(f"{os.path.basename(t.pdf_path)}: {str(e)}")
-                
-                self.after(0, lambda p=((i+1)/total)*100: self.progress_val.set(p))
-                
-            if errors:
-                err_msg = "Au apărut erori la semnarea următoarelor documente:\n\n" + "\n".join(errors)
-                self.after(0, lambda msg=err_msg: messagebox.showwarning("Avertisment / Erori", msg))
-            else:
-                self.after(0, lambda: messagebox.showinfo("Gata", "Toate documentele au fost semnate cu succes!"))
-            
-        except Exception as e:
-            self.after(0, lambda err=str(e): messagebox.showerror("Eroare Hardware", err))
-        finally:
-            if hsm: 
-                hsm.logout()
-            self.after(0, lambda: self.btn_sign.config(state="normal"))
+                    kind, item, result = events.get_nowait()
+                except queue.Empty:
+                    self.after(50, poll)
+                    return
+                if kind == "done":
+                    self._working = False
+                    done(results, errors)
+                    return
+                if kind == "error":
+                    errors.append(str(result))
+                    continue
+                results.append((item, result))
+                self.progress_val.set(len(results) * 100 / len(items))
+                self._batch_label.set(f"Procesate {len(results)} din {len(items)}")
+
+        threading.Thread(target=run, daemon=True).start()
+        poll()
+
+    def _end_review(self):
+        if self._working:
+            return
+        self.pin_var.set("")
+        self._review.destroy()
+        self._busy = False
+        self.btn_sign.config(state="normal")
+        self._schedule_resize()
 
     def _start_batch(self):
-        logging.info("Buton apăsat: _start_batch (Aplică semnătură batch)")
+        if self._busy or self._reading:
+            return
         if not self.tasks:
-            messagebox.showwarning("Incomplet", "Adaugă PDF-uri și desenează chenarul de semnătură.")
+            messagebox.showwarning("Lot incomplet", "Desenați cel puțin un chenar.")
             return
-        
-        selected_cert_name = self.cert_combo_var.get()
-        if not selected_cert_name or not hasattr(self, 'cert_mapping') or selected_cert_name not in self.cert_mapping:
-            messagebox.showwarning("Incomplet", "Te rog apasă pe CITEȘTE CERTIFICATE și alege cu ce vrei să semnezi.")
+        cert = self.cert_mapping.get(self.cert_combo_var.get())
+        if not cert:
+            messagebox.showwarning("Certificat", "Citiți certificatele și selectați certificatul dorit.")
             return
-            
-        pin = self.pin_var.get()
-        if not pin:
-            messagebox.showwarning("Incomplet", "Introdu PIN-ul pentru certificatul selectat.")
-            return
-
-        target_cka_id = self.cert_mapping[selected_cert_name]['cka_id']
-        target_slot = self.cert_mapping[selected_cert_name]['slot']
-        dll_path = self._get_active_dll_path()
-            
+        self._busy = True
+        self._drag_start = None
         self.btn_sign.config(state="disabled")
-        threading.Thread(target=self._run_batch, args=(pin, dll_path, target_slot, target_cka_id), daemon=True).start()
+        dialog = self._review = tk.Toplevel(self)
+        dialog.title("Verificarea lotului · v1.03")
+        dialog.geometry("800x640")
+        dialog.minsize(580, 540)
+        dialog.configure(bg="#16213e")
+        dialog.transient(self)
+        dialog.grab_set()
+        dialog.protocol("WM_DELETE_WINDOW", self._end_review)
+        # Rândurile egale păstrează PIN-ul la centru indiferent de conținut.
+        dialog.columnconfigure(0, weight=1)
+        for row in (0, 2):
+            dialog.rowconfigure(row, weight=1, uniform="review", minsize=1)
+        self._review_top = tk.Frame(dialog, bg="#16213e")
+        self._review_top.grid(row=0, column=0, sticky="nsew")
+        self._review_top.pack_propagate(False)
+        self._batch_label = tk.StringVar(value="Verific semnăturile existente și pregătesc previzualizările…")
+        tk.Label(self._review_top, textvariable=self._batch_label, bg="#16213e", fg="white",
+                 font=("Segoe UI", 11, "bold"), pady=10).pack(fill="x")
+        ttk.Progressbar(self._review_top, variable=self.progress_val, maximum=100).pack(fill="x", padx=16)
+        tasks = tuple(self.tasks)
+        settings = self.settings.copy()
+        args = (self._get_active_dll_path(), cert["slot"], cert["cka_id"])
+        self._worker(tasks, lambda t, _: prepare(t, settings, cert["cert_der"]),
+                     lambda rows, errs: self._show_review(rows, errs, args))
+
+    def _show_review(self, rows, errors, args):
+        dialog = self._review
+        by_path = {t.pdf_path: result for t, result in rows}
+        plans = [p for _, p in rows if not isinstance(p, Exception)]
+        blocked = len(rows) - len(plans)
+        skipped = len(self.pdf_paths) - len(rows)
+        self._batch_label.set(f"{len(plans)} pregătite    •    {blocked} blocate    •    {skipped} fără chenar")
+        top = self._review_top
+        bottom = tk.Frame(dialog, bg="#16213e")
+        bottom.grid(row=2, column=0, sticky="nsew")
+        bottom.pack_propagate(False)
+        controls = tk.Frame(bottom, bg="#16213e")
+        controls.pack(side="bottom", fill="x", padx=16, pady=14)
+        tk.Button(controls, text="Înapoi", command=self._end_review, padx=14).pack(side="left")
+        tk.Label(top, text=self.cert_combo_var.get(), bg="#16213e",
+                 fg="#a6c4e5", wraplength=540).pack(pady=5)
+        label = tk.Label(top, bg="#16213e", fg="white", wraplength=740, justify="left")
+        label.pack(side="bottom", pady=6)
+        top.bind("<Configure>", lambda e: label.config(wraplength=max(1, e.width - 40)))
+        table = tk.Frame(top, bg="#16213e")
+        table.pack(fill="both", expand=True, padx=16, pady=4)
+        files = tk.Listbox(table, height=8, exportselection=False, bg="#101a30",
+                           fg="white", selectbackground="#23659a", bd=0, activestyle="none")
+        scroll = ttk.Scrollbar(table, command=files.yview)
+        files.configure(yscrollcommand=scroll.set)
+        scroll.pack(side="right", fill="y")
+        files.pack(side="left", fill="both", expand=True)
+        image = tk.Label(bottom, bg="#16213e", bd=0)
+        image.pack(fill="both", expand=True, padx=16, pady=6)
+        for path in self.pdf_paths:
+            item = by_path.get(path)
+            state = "Fără chenar" if item is None else "Blocat" if isinstance(item, Exception) else "Pregătit"
+            files.insert("end", f"  {state}    ·    {Path(path).name}")
+            if isinstance(item, Exception):
+                files.itemconfig("end", fg="#ffa897")
+
+        def select(event=None):
+            if not files.curselection():
+                return
+            path = self.pdf_paths[files.curselection()[0]]
+            item = by_path.get(path)
+            image.config(image="")
+            if item is None or isinstance(item, Exception):
+                label.config(text=str(item) if item else "Fișier omis. Desenați un chenar pentru a-l include.")
+                return
+            label.config(text=f"{path}\nPagina {item.task.page_index+1}  ·  "
+                              f"{len(item.previous)} semnături anterioare verificate  ·  "
+                              f"Rotație manuală {item.task.turn}°")
+            preview = item.preview.copy()
+            preview.thumbnail((max(1, image.winfo_width()), max(1, image.winfo_height())),
+                              Image.Resampling.LANCZOS)
+            image.photo = ImageTk.PhotoImage(preview)
+            image.config(image=image.photo)
+
+        files.bind("<<ListboxSelect>>", select)
+        image.bind("<Configure>", select)
+        files.selection_set(0)
+        select()
+        if errors:
+            messagebox.showerror("Verificare", "\n".join(errors), parent=dialog)
+            return
+        if not plans:
+            return
+        panel = tk.Frame(dialog, bg="#22365b", padx=32, pady=9)
+        panel.grid(row=1, column=0, pady=4)
+        tk.Label(panel, text="PIN token", font=("Segoe UI", 15, "bold"),
+                 fg="white", bg="#22365b").pack()
+        border = tk.Frame(panel, bg="#ffc857", padx=3, pady=3)
+        border.pack(pady=4)
+        entry = tk.Entry(border, textvariable=self.pin_var, show="●", width=18, justify="center",
+                         font=("Segoe UI", 18, "bold"), bg="white", fg="#16213e",
+                         insertbackground="#16213e", bd=0, highlightthickness=0, exportselection=False)
+        entry.pack(ipady=4)
+        hint = tk.Label(panel, bg="#22365b", font=("Segoe UI", 10, "bold"))
+        hint.pack()
+
+        def confirm():
+            pin = self.pin_var.get()
+            if not pin.strip() or self._working:
+                entry.focus_set()
+                return
+            if (blocked or skipped) and not messagebox.askokcancel(
+                "Lot parțial", f"Se semnează {len(plans)} din {len(self.pdf_paths)} documente. Continuați?",
+                parent=dialog
+            ):
+                return
+            self.pin_var.set("")
+            panel.destroy()
+            controls.destroy()
+            self._batch_label.set("Se conectează tokenul…")
+            dll, slot, key = args
+            self._worker(plans, sign_prepared, self._finish_batch, (dll, pin, slot, key))
+
+        sign = tk.Button(controls, text="Semnează documentul" if len(plans) == 1 else f"Semnează {len(plans)} documente",
+                         command=confirm, fg="white", disabledforeground="#cbd5e1", padx=16, pady=6)
+        sign.pack(side="right")
+
+        def update_pin(*_):
+            filled = bool(self.pin_var.get().strip())
+            accent = "#70e5b0" if filled else "#ffc857"
+            border.config(bg=accent)
+            hint.config(text="PIN introdus" if filled else "Introdu PIN-ul pentru a semna", fg=accent)
+            sign.config(state="normal" if filled else "disabled", bg="#d43150" if filled else "#374967")
+
+        trace = self.pin_var.trace_add("write", update_pin)
+        entry.bind("<Destroy>", lambda _: self.pin_var.trace_remove("write", trace))
+        update_pin()
+        entry.focus_set()
+
+    def _finish_batch(self, rows, errors):
+        saved = []
+        for plan, result in rows:
+            path = plan.task.pdf_path
+            if isinstance(result, Exception):
+                self._update_ui_list(path, "✗")
+                errors.append(f"{Path(path).name} — {result}")
+            else:
+                saved.append(result)
+                self._update_ui_list(path, "✓")
+        self._end_review()
+        summary = f"Semnate și verificate {len(saved)} din {len(self.pdf_paths)}. Rezultatele sunt în Semnate."
+        if len(saved) == 1:
+            summary += f"\n{saved[0]}"
+        self.status.set(summary)
+        if errors:
+            messagebox.showwarning("Rezultat lot", summary + "\n\n" + "\n".join(errors))
+        else:
+            messagebox.showinfo("Rezultat lot", summary)
 
     def _update_page_controls(self):
         self.page_entry_var.set(str(self.current_page + 1))
@@ -936,43 +968,115 @@ class PDFSignerApp(TkinterDnD.Tk):
             except ValueError:
                 self._update_page_controls()
 
+    def _schedule_resize(self, event=None):
+        self._drag_start = None
+        if self._resize_job:
+            self.after_cancel(self._resize_job)
+        self._resize_job = self.after(180, self._resize_preview)
+
+    def _resize_preview(self):
+        self._resize_job = None
+        if not self._busy and self.current_idx != -1 and self.viewport:
+            self._load_pdf_preview(self.current_idx, self.current_page)
+
     def _load_pdf_preview(self, idx, page_num=0):
+        if self._busy:
+            return
         self.current_idx = idx
+        self._drag_start = self.viewport = self._source_hash = None
+        self._empty_fields = []
+        self._turn = 0
+        self.canvas.delete("all")
+        self.current_page = self.total_pages = 0
+        self._update_page_controls()
         path = self.pdf_paths[idx]
+        self.listb.select_idx(idx)
         try:
-            doc = fitz.open(path)
-            self.total_pages = doc.page_count
-            self.current_page = min(max(0, page_num), self.total_pages - 1)
-            page = doc.load_page(self.current_page)
-            self._page_pdf_size = (page.rect.width, page.rect.height)
-            logging.debug(f"Loaded PDF preview: path={path}, page={self.current_page + 1}/{self.total_pages}, page_size={self._page_pdf_size}")
-            pix = page.get_pixmap()
-            img = Image.frombytes("RGB", [pix.width, pix.height], pix.samples)
-            cw, ch = self.canvas.winfo_width(), self.canvas.winfo_height()
-            self._img_scale = min(cw/img.width, ch/img.height, 1.0)
-            nw, nh = int(img.width * self._img_scale), int(img.height * self._img_scale)
-            img = img.resize((nw, nh), Image.LANCZOS)
+            data = Path(path).read_bytes()
+            current_hash = fingerprint(data)
+            with fitz.open(stream=data, filetype="pdf") as doc:
+                if doc.needs_pass or doc.is_repaired or not doc.page_count:
+                    raise ValueError("PDF protejat, reparat sau fără pagini.")
+                self.total_pages = doc.page_count
+                self.current_page = min(max(0, page_num), self.total_pages - 1)
+                page = doc[self.current_page]
+                pw, ph = page.rect.width, page.rect.height
+                cw, ch = max(1, self.canvas.winfo_width()), max(1, self.canvas.winfo_height())
+                scale = min(cw/pw, ch/ph, 2)
+                pix = page.get_pixmap(matrix=fitz.Matrix(scale, scale))
+                img = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
+                for widget in page.widgets():
+                    if widget.field_type == fitz.PDF_WIDGET_TYPE_SIGNATURE and not widget.is_signed:
+                        rect = widget_box(page, widget)
+                        if not rect.is_empty and page.rect.contains(rect):
+                            self._empty_fields.append(tuple(rect))
+            offset = ((cw-img.width)//2, (ch-img.height)//2)
             self._current_photoimg = ImageTk.PhotoImage(img)
-            self._img_offset = ((cw-nw)//2, (ch-nh)//2)
-            self.canvas.delete("all")
-            self.canvas.create_image(self._img_offset[0], self._img_offset[1], anchor="nw", image=self._current_photoimg)
-            doc.close()
+            self.canvas.create_image(*offset, anchor="nw", image=self._current_photoimg)
+            self.viewport = Viewport(offset, img.size, (pw, ph))
+            self._source_hash = current_hash
             self._update_page_controls()
-            
-            for t in self.tasks:
-                if t.pdf_path == path and t.page_index == self.current_page:
-                    ox, oy, sc = self._img_offset[0], self._img_offset[1], self._img_scale
-                    x1, y1, x2, y2 = t.box
-                    cx1 = x1 * sc + ox
-                    cy1 = y1 * sc + oy
-                    cx2 = x2 * sc + ox
-                    cy2 = y2 * sc + oy
-                    self.canvas.create_rectangle(cx1, cy1, cx2, cy2, outline="#e94560", width=2, tags="sig_rect")
-                    break
-        except Exception as e:
-            logging.error(f"Eroare _load_pdf_preview: {e}")
+            for box in self._empty_fields:
+                self.canvas.create_rectangle(*self.viewport.to_screen(box), outline="#008d77", dash=(4, 3))
+            self._refresh_stamp()
+        except Exception as exc:
+            self.viewport = self._source_hash = None
+            self.canvas.delete("all")
+            self.status.set(f"Nu se poate încărca {Path(path).name} — {exc}")
+            self.tasks = [t for t in self.tasks if t.pdf_path != path]
+
+    def _current_task(self):
+        if self.current_idx == -1:
+            return None
+        path = self.pdf_paths[self.current_idx]
+        return next((t for t in self.tasks if t.pdf_path == path and t.page_index == self.current_page), None)
+
+    def _refresh_stamp(self, *args):
+        if self._busy or not self.viewport or self._drag_start:
+            return
+        self.canvas.delete("sig_rect")
+        task = self._current_task()
+        if task:
+            self._turn = task.turn
+        self.turn_btn.config(text=f"↻ Semnătură {self._turn}°")
+        if not task:
+            self.status.set("Trasați chenarul pe pagină sau apăsați într-un câmp liber marcat cu verde.")
+            return
+        if task.source_hash != self._source_hash:
+            self.status.set("Fișier modificat. Redesenați chenarul înainte de semnare.")
+            return
+        coords = self.viewport.to_screen(task.box)
+        rect = fitz.Rect(task.box)
+        width, height = (rect.height, rect.width) if task.turn % 180 else (rect.width, rect.height)
+        cert = self.cert_mapping.get(self.cert_combo_var.get())
+        name = cert["cn"] if cert else "NUME PRENUME"
+        try:
+            pdf = stamp_pdf(width, height, self.settings, name, datetime.datetime.now())
+            with fitz.open(stream=pdf, filetype="pdf") as doc:
+                p = doc[0]
+                p.set_rotation(task.turn)
+                w, h = max(1, round(coords[2]-coords[0])), max(1, round(coords[3]-coords[1]))
+                image = render(p, p.rect, w*2, h*2).resize((w, h), Image.Resampling.LANCZOS)
+            self._stamp_image = ImageTk.PhotoImage(image)
+            self.canvas.create_image(*coords[:2], image=self._stamp_image, anchor="nw", tags="sig_rect")
+            self.status.set(f"{rect.width*25.4/72:.1f} × {rect.height*25.4/72:.1f} mm   ·   "
+                            + ("Verificați detaliul final înainte de PIN." if cert else "Nume demonstrativ. Selectați certificatul."))
+        except Exception as exc:
+            self.status.set(str(exc))
+        self.canvas.create_rectangle(*coords, outline="#e94560", width=2, tags="sig_rect")
+
+    def _rotate_stamp(self):
+        if self._busy or not self.viewport:
+            return
+        self._turn = (self._turn + 90) % 360
+        task = self._current_task()
+        if task:
+            self.tasks[self.tasks.index(task)] = replace(task, turn=self._turn)
+        self._refresh_stamp()
 
     def _delete_pdf(self, idx):
+        if self._busy:
+            return
         logging.info(f"Buton apăsat: _delete_pdf (Șterge PDF de la indexul {idx})")
         if idx < 0 or idx >= len(self.pdf_paths): return
         path = self.pdf_paths[idx]
@@ -994,6 +1098,8 @@ class PDFSignerApp(TkinterDnD.Tk):
                 self._load_pdf_preview(self.current_idx)
 
     def _add_pdfs(self):
+        if self._busy:
+            return
         logging.info("Buton apăsat: _add_pdfs (Adaugă documente PDF)")
         files = filedialog.askopenfilenames(filetypes=[("PDF", "*.pdf")])
         for f in files:
@@ -1003,6 +1109,8 @@ class PDFSignerApp(TkinterDnD.Tk):
         if self.pdf_paths: self._load_pdf_preview(0)
 
     def _on_drop(self, event):
+        if self._busy:
+            return
         files = self.tk.splitlist(event.data)
         added = False
         for f in files:
@@ -1035,49 +1143,47 @@ class PDFSignerApp(TkinterDnD.Tk):
                     break
             self._load_pdf_preview(idx, page_num)
 
-    def _on_mouse_press(self, e): 
-        self._drag_start = (e.x, e.y)
+    def _on_mouse_press(self, event):
+        if self._busy or not self.viewport:
+            return
+        self._drag_start = (event.x, event.y)
         self.canvas.delete("sig_rect")
-        
-    def _on_mouse_drag(self, e):
-        if getattr(self, '_drag_start', None):
+
+    def _on_mouse_drag(self, event):
+        if self._drag_start and not self._busy:
             self.canvas.delete("sig_rect")
-            self.canvas.create_rectangle(self._drag_start[0], self._drag_start[1], e.x, e.y, outline="#e94560", width=2, tags="sig_rect")
+            self.canvas.create_rectangle(*self._drag_start, event.x, event.y,
+                                         outline="#e94560", width=2, tags="sig_rect")
 
-    def _on_mouse_release(self, e):
-        if getattr(self, '_drag_start', None) and self.current_idx != -1:
-            logging.debug(f"Mouse released. Windows space rectangle: start=({self._drag_start[0]}, {self._drag_start[1]}), end=({e.x}, {e.y})")
-            ox, oy, sc = self._img_offset[0], self._img_offset[1], self._img_scale
-            pw, ph = self._page_pdf_size
-            rx1, ry1 = (min(self._drag_start[0], e.x) - ox) / sc, (min(self._drag_start[1], e.y) - oy) / sc
-            rx2, ry2 = (max(self._drag_start[0], e.x) - ox) / sc, (max(self._drag_start[1], e.y) - oy) / sc
-            
-            box = (int(rx1), int(ry1), int(rx2), int(ry2))
-            logging.debug(f"Computed visual space rectangle: {box}")
-            self._set_task(self.current_idx, box)
-            self._drag_start = None
-
-    def _set_task(self, idx, box):
-        path = self.pdf_paths[idx]
-        logging.info(f"Se setează chenarul vizual al semnăturii în UI pentru {path} pe pagina {self.current_page} la cutia {box}")
-        for t in self.tasks:
-            if t.pdf_path == path: 
-                t.box = box
-                t.page_index = self.current_page
-                logging.info("Task de semnare actualizat pentru acest fișier.")
-                return
-        self.tasks.append(SigningTask(path, self.current_page, box))
-        logging.info("Task de semnare nou creat pentru acest fișier.")
+    def _on_mouse_release(self, event):
+        start, self._drag_start = self._drag_start, None
+        if self._busy or not self.viewport or not start:
+            return
+        end = event.x, event.y
+        try:
+            field = next((b for b in self._empty_fields
+                          if fitz.Rect(self.viewport.to_screen(b)).contains(fitz.Point(*start))), None)
+            box = field if field and start == end else self.viewport.selection(start, end)
+            path = self.pdf_paths[self.current_idx]
+            self.tasks = [task for task in self.tasks if task.pdf_path != path]
+            self.tasks.append(SigningTask(path, self.current_page, box, self._source_hash, self._turn))
+            self._update_ui_list(path, "")
+            self._refresh_stamp()
+        except ValueError as exc:
+            self._refresh_stamp()
+            self.status.set(str(exc))
 
     def _update_ui_list(self, path, char):
-        try:
-            idx = self.pdf_paths.index(path)
-            self.listb.delete(idx)
-            self.listb.insert(idx, f"{char} {os.path.basename(path)}")
-        except: pass
+        if path in self.pdf_paths:
+            item = self.listb.items[self.pdf_paths.index(path)]
+            item["label"].config(text=f"{char} {Path(path).name}".strip())
 
     def _clear_all(self):
+        if self._busy:
+            return
         logging.info("Buton apăsat: _clear_all (Golește toate documentele)")
+        self.viewport = self._drag_start = self._source_hash = None
+        self.status.set("Adăugați un PDF și trasați chenarul pe pagină.")
         self.pdf_paths, self.tasks = [], []
         self.listb.delete(0, "end")
         self.canvas.delete("all")

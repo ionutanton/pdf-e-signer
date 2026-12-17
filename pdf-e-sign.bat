@@ -1,4 +1,5 @@
 @echo off
+cd /d "%~dp0"
 title PDF Batch Signer
 echo Se porneste aplicatia...
 :: Ruleaza scriptul folosind interpretorul portabil, nu cel din sistem

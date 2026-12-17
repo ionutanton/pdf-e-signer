@@ -1,85 +1,99 @@
-# Semnătură Digitală PDF Pro
+# PDF e-Sign · Semnătură Digitală PDF Pro
 
-O aplicație desktop modernă și intuitivă pentru semnarea electronică în bloc (batch) a documentelor PDF folosind token-uri hardware (HSM/USB cu PKCS#11).
-Aplicația permite încărcarea și previzualizarea documentelor, definirea chenarului de semnătură pe o pagină specifică prin drag-and-drop și aplicarea unei semnături electronice calificate pentru mai multe documente simultan.
+**Semnează un lot de planșe și documente PDF cu un singur PIN.** Alegi pagina și poziția semnăturii pentru fiecare fișier, verifici cartușele și confirmi lotul. Aplicația salvează copiile în folderul `Semnate` de lângă fiecare original.
 
-![PDF e-Sign Capture](pdf-e-sign-capture.jpg)
+PDF e-Sign este o aplicație desktop pentru arhitecți și proiectanți care pregătesc documentații D.T.A.C., P.Th. sau ISU. Ai nevoie de un token cu driver PKCS#11 și de un certificat RSA. Documentele sunt procesate local.
 
-## 🌟 Funcționalități Principale
+[Versiuni și descărcări](https://github.com/ionutanton/pdf-e-signer/releases) · [Instalare](#instalare) · [Semnarea unui lot](#semnarea-unui-lot) · [Documente deja semnate](#documente-deja-semnate)
 
-- **Încărcare multiplă:** Adaugă documente PDF prin Drag & Drop sau din file explorer.
-- **Previzualizare și Navigare:** Vizualizare rapidă a fiecărui PDF. Dacă are mai multe pagini, poți folosi scroll, navigația cu butoane sau sări direct la o pagină anume.
-- **Poziționare Vizuală (Drag to Select):** Poziționează exact locul unde va apărea semnătura vizibilă desenând un dreptunghi cu mouse-ul.
-- **Ștergere dinamică:** Elimină oricând din listă fișierele introduse din greșeală, eliberând totodată memoria poziției setate anterior.
-- **Suport Multi-Token PKCS#11:** Detectare automată și integrare nativă cu majoritatea furnizorilor de semnătură din România (CertSign, DigiSign, AlfaSign, CertDigital, etc.) pentru Windows și Linux.
-- **Aspect 100% Personalizabil:** Controlează formatul semnăturii tale aparente (Nume, Motiv, Locație, Dată), mărimea fontului, culori, grosimea conturului și chiar inserarea unui logo propriu. Setările de personalizare beneficiază de previzualizare Live.
-- **Semnare în Bloc (Batch Sign):** După ce trasezi chenarele pe rând pentru toate PDF-urile, introduci un singur PIN, iar aplicația le va semna electronic pe toate pe rând.
-- **Gestionare clară a erorilor:** În caz de protecție cu parolă, document corupt, sau eroare la conectarea tokenului USB, aplicația continuă și la final prezintă un raport clar al documentelor eșuate.
+## Noutăți în v1.03
 
-## Release v1.02
+- **Poziționare pe planșe CAD.** Textul, sigla și conturul fac parte din același câmp PDF. Aplicația ține cont de rotația foii, decupaj, originea coordonatelor și scara paginii. Poți roti manual semnătura în pași de 90°.
+- **Semnare incrementală.** Aplicația adaugă o revizie PDF și verifică integritatea semnăturilor anterioare înainte și după semnare.
+- **Verificare înainte de PIN.** Vezi un detaliu al semnăturii pentru fiecare document pregătit și poți identifica fișierele blocate sau fără chenar.
+- **Salvare fără suprascriere.** Aplicația verifică rezultatul într-un fișier temporar. Dacă `A01_semnat.pdf` există deja, următoarea copie primește numele `A01_semnat_2.pdf`.
 
-✨ Noutăți (New Features)
-Scrollbar: A fost adăugat un scrollbar pentru o navigare mult mai ușoară în interfață.
-Logging extensiv: A fost integrat un sistem detaliat de loguri (jurnal de evenimente) care facilitează diagnosticarea rapidă a oricăror probleme de rulare.
+![Fereastra de verificare v1.03 cu patru planșe pregătite, una fără chenar și câmpul PIN centrat](pdf-e-sign-v1.03.png)
 
-🛠️ Corecții (Bug Fixes)
-Poziționarea semnăturilor: A fost corectată o problemă de aliniere și rotație. Selecția cu mouse-ul se aplică acum cu precizie exactă pe document, indiferent de orientarea sau rotația originală a PDF-ului.
-Optimizare install.bat sa functioneze si cand sunt restrictii de sistem.
+*Exemplu cu date fictive. Pentru a include și planșa A05, apasă **Înapoi** și desenează chenarul pe acea planșă.*
 
-## 🚀 Instalare și Configurare
+## Instalare
 
-### Pentru utilizatorii Windows 🪟
+Instalează driverul PKCS#11 furnizat pentru tokenul tău. Descarcă arhiva versiunii dorite sau clonează proiectul. Instalatorul are nevoie de acces la internet pentru descărcarea dependențelor.
 
-Aplicația folosește un mediu Python portabil preconfigurat (`python_env`), așadar **nu este necesar să instalezi Python manual în sistemul tău**.
+> **Actualizare de la v1.02**
+>
+> Închide aplicația și copiază toate fișierele v1.03 în folderul ei. Păstrează `signature_settings.json` și `python_env`. Rulează din nou instalatorul pentru a instala pyHanko. Fișierele `pdf_signing.py`, `signature_layout.py` și `requirements.txt` trebuie să fie lângă `pdf-e-sign.py`.
 
-**[📥 Descarcă Aplicația (v1.02 .zip)](https://github.com/ionutanton/pdf-e-signer/releases/download/v1.02/pdf-e-sign-v1.02.zip)**
+### Windows
 
-1. Descarcă și extrage arhiva în calculatorul tău.
-2. Rulează fișierul **`install.bat`** (cu dublu click). Acesta va folosi automat Python-ul portabil pentru a descărca și instala pachetele necesare.
+1. Extrage arhiva într-un folder local.
+2. Rulează `install.bat`. Dacă lipsește mediul Python portabil, instalatorul îl descarcă automat.
+3. Pornește aplicația cu `pdf-e-sign.bat`.
 
-### Pentru utilizatorii Linux 🐧 (Ubuntu/Debian)
+### Linux · Ubuntu sau Debian
 
-*Mulțumiri speciale lui **Dan Stoian** pentru colaborare la dezvoltarea și testarea suportului pentru Linux!*
+Ai nevoie de Python 3.10 sau mai nou. Deschide terminalul în folderul proiectului și rulează comenzile de mai jos. Instalatorul folosește `sudo` pentru pachetele de sistem și creează mediul virtual `python_env`.
 
-1. Clonează sau descarcă proiectul.
-2. Oferă drepturi de execuție scripturilor: `chmod +x install.sh pdf-e-sign.sh`
-3. Rulează scriptul de instalare în terminal: `./install.sh`. Acest script va descărca pachetele de sistem necesare (`python3-venv`, `python3-tk`) și va crea un mediu virtual izolat (`python_env`) unde se vor instala dependențele.
+```bash
+chmod +x install.sh pdf-e-sign.sh
+./install.sh
+./pdf-e-sign.sh
+```
 
-## 🛠️ Utilizare
+Mulțumiri lui **Dan Stoian** pentru contribuția la dezvoltarea și testarea suportului Linux.
 
-**Pentru Windows:** Rulează **`pdf-e-sign.bat`** (dublu click).
-**Pentru Linux:** Rulează **`./pdf-e-sign.sh`** în terminal.
+## Semnarea unui lot
 
-*(Aceste scripturi lansează aplicația folosind automat mediul izolat preconfigurat)*
+1. **Adaugă PDF-urile** prin glisare în fereastră sau cu butonul **Adaugă**.
+2. **Alege poziția** pe fiecare document. Mergi la pagina dorită și trasează chenarul sau apasă pe un câmp de semnătură liber, marcat cu verde. Poți pregăti o singură semnătură nouă per PDF în același lot. Redesenarea chenarului înlocuiește selecția anterioară.
+3. **Ajustează aspectul** din **Setări aspect semnătură**. Alege ce apare lângă numele din certificat, inclusiv data, motivul, locația și datele de contact. Poți ajusta mărimea textului, culorile, conturul și sigla. Textul este vectorial și acceptă diacritice românești. Dacă desenul este orientat lateral, apasă **↻ Semnătură** până obții orientarea dorită.
+4. **Selectează certificatul.** Conectează tokenul, alege driverul și apasă **Citește certificate (fără PIN)**. Verifică numele titularului.
+5. **Apasă Verifică lotul și semnează.** Selectează fiecare rând pentru a vedea detaliul pregătit sau motivul blocării. Folosește **Înapoi** pentru corecții.
+6. **Introdu PIN-ul** în câmpul central. Caracterele sunt mascate. Conturul verde indică faptul că ai completat câmpul. Tokenul verifică PIN-ul după ce apeși **Semnează**. Dacă lotul este incomplet, aplicația cere confirmare înainte de a continua cu documentele pregătite.
+7. **Verifică rezultatele** în subfolderul `Semnate` al fiecărui director sursă. Fișierele originale rămân intacte.
 
-### Fluxul de Semnare:
-1. Trage PDF-urile în fereastră.
-2. Selectează câte un fișier din listă și trage cu mouse-ul un pătrat pe document (se va trasa conturul roșu al semnăturii).
-3. Conectează token-ul USB, alege driverul (furnizorul) din panoul din stânga.
-4. Apasă "Citește Certificate", selectează certificatul din listă și introdu PIN-ul.
-5. Apasă butonul "Aplică Semnătură Batch".
-6. Toate PDF-urile procesate vor fi salvate automat într-un folder nou generat, numit **`Semnate`**, aflat în aceeași locație cu fișierul sursă.
+## Documente deja semnate
 
-## ☕ Susține Proiectul
+Dacă primești o planșă semnată de un colaborator, folosește PDF-ul original primit de la acesta. Pentru un document certificat care permite completarea formularelor, alege un câmp de semnătură liber existent.
 
-Această aplicație a fost creată pentru a automatiza procesul repetitiv de semnare a documentațiilor (D.T.A.C., P.Th., documentații ISU) și pentru a salva ore prețioase de muncă. Este un instrument dezvoltat pentru a rezolva o problemă reală din fluxul nostru de lucru și este oferit gratuit comunității de proiectanți.
+| Ce vezi în aplicație | Ce poți face |
+|---|---|
+| Fără chenar | Revino la document și selectează zona de semnare. |
+| Textul nu încape sau sigla lipsește | Mărește chenarul, micșorează fontul ori verifică imaginea din setări. |
+| Chenarul intersectează o semnătură | Alege o zonă liberă fără a acoperi semnăturile existente. |
+| Fișierul s-a schimbat după selecție | Reîncarcă documentul și redesenează chenarul. |
+| Semnătură anterioară deteriorată | Reia semnarea de la original. Versiunea nouă nu poate repara o semnătură deja deteriorată. |
+| Document criptat, blocat sau imposibil de verificat | Cere emitentului o versiune care permite semnarea. |
 
-Dacă acest soft te-a ajutat să predai un dosar mai repede și ți-a salvat timp pe care altfel l-ai fi pierdut cu click-uri manuale, ia în calcul să susții dezvoltarea lui. Codul este scris și întreținut în timpul meu liber, iar orice sprijin mă ajută să păstrez aplicația gratuită, funcțională și să îi adaug noi îmbunătățiri pe viitor.
+**Limitele verificării locale.** Aplicația folosește RSA cu SHA-256 și verifică integritatea criptografică și modificările PDF detectate. Nu verifică încrederea în lanțul de certificate, revocarea, statutul calificat sau validitatea pe termen lung. Data afișată corespunde pregătirii reviziei pentru aprobare. Aplicația nu solicită o marcă temporală externă.
 
-👉 **[Fă-mi cinste cu o cafea pe Buy Me a Coffee!](https://buymeacoffee.com/ionutanton)**
+## Teste pentru dezvoltatori
 
-*Mulțumesc! Orice contribuție este enorm apreciată.*
+Din sursele proiectului, cu mediul Python activ, rulează testele cu un certificat temporar și un token simulat.
+
+```bash
+python -m unittest -v test_signing test_interface
+```
+
+Testul interfeței necesită o sesiune grafică. Pentru verificări pe propriile documente, pune PDF-urile în folderul local `tst` și rulează `python check_tst.py`. Scriptul lucrează pe copii temporare. Dacă `pdftoppm` este disponibil în `PATH`, testele verifică randarea și cu Poppler.
+
+## ☕ Susține proiectul
+
+Am creat PDF e-Sign pentru a reduce timpul petrecut cu semnarea documentațiilor de proiectare. Dacă aplicația te-a ajutat să predai un dosar mai repede, poți [să-mi faci cinste cu o cafea](https://buymeacoffee.com/ionutanton). Mulțumesc pentru sprijin!
 
 ## 📄 Licență
 
 Acest proiect este licențiat sub **[Creative Commons Attribution-NonCommercial 4.0 International (CC BY-NC 4.0)](https://creativecommons.org/licenses/by-nc/4.0/deed.ro)**.
 
 **Pe scurt, ai libertatea să:**
-* **Partajezi** — să copiezi și să redistribui materialul în orice mediu sau format.
-* **Adaptezi** — să remixezi, să transformi și să construiești pe baza materialului.
+
+- **Partajezi** — să copiezi și să redistribui materialul în orice mediu sau format.
+- **Adaptezi** — să remixezi, să transformi și să construiești pe baza materialului.
 
 **Sub următoarele condiții:**
-* 👤 **Atribuire** — Trebuie să oferi creditul corespunzător, să oferi un link către licență și să indici dacă ai făcut modificări.
-* 🚫 **Necomercial** — Nu poți utiliza materialul în scopuri comerciale. 
+
+- 👤 **Atribuire** — Trebuie să oferi creditul corespunzător, să oferi un link către licență și să indici dacă ai făcut modificări.
+- 🚫 **Necomercial** — Nu poți utiliza materialul în scopuri comerciale.
 
 Pentru utilizare comercială sau distribuție integrată în produse plătite, vă rugăm să contactați autorul proiectului pentru a obține o licență separată.

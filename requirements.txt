@@ -1,0 +1,7 @@
+Pillow==12.2.0
+PyMuPDF==1.27.2.3
+tkinterdnd2==0.4.3
+PyKCS11==1.5.18
+pyHanko==0.35.2
+asn1crypto==1.5.1
+cryptography==48.0.0

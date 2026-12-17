@@ -1,4 +1,6 @@
 #!/bin/bash
+set -e
+cd "$(dirname "$0")"
 
 echo "======================================="
 echo "Setare Mediu Python - Semnatura Digitala PDF Pro (Linux)"
@@ -7,7 +9,7 @@ echo "======================================="
 echo "1. Instalare dependinte de sistem (poate necesita parola sudo)..."
 # Tkinter e necesar pentru GUI. Instalăm python3-venv pentru a putea crea un mediu izolat.
 sudo apt-get update
-sudo apt-get install -y python3 python3-pip python3-venv python3-tk
+sudo apt-get install -y python3 python3-pip python3-venv python3-tk python3-dev swig build-essential
 
 echo ""
 echo "2. Creare mediu virtual (python_env)..."
@@ -28,7 +30,7 @@ python3 -m pip install --upgrade pip
 
 echo ""
 echo "4. Instalare librarii necesare pentru aplicatie..."
-python3 -m pip install Pillow PyMuPDF tkinterdnd2 PyKCS11 endesive cryptography
+python3 -m pip install -r requirements.txt
 
 echo ""
 echo "======================================="

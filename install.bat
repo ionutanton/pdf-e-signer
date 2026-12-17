@@ -18,7 +18,8 @@ echo [INFO] Folderul python_env nu exista. Incepem descarcarea automata WinPytho
 echo Aceasta operatiune poate dura cateva minute in functie de viteza de internet.
 echo.
 
-curl --ssl-no-revoke -L -o "%ZIP_FILE%" "%URL%"
+curl --fail -L -o "%ZIP_FILE%" "%URL%"
+if errorlevel 1 exit /b 1
 
 IF NOT EXIST "%ZIP_FILE%" (
     echo [EROARE] Descarcarea a esuat. Verificati conexiunea la internet sau link-ul.
@@ -34,7 +35,11 @@ powershell -ExecutionPolicy Bypass -command "Expand-Archive -Path '%ZIP_FILE%' -
 
 echo.
 echo [INFO] Cautare motor Python in arhiva extrasa...
-if exist ".\%PYTHON_DIR%" rmdir /s /q ".\%PYTHON_DIR%"
+if exist ".\%PYTHON_DIR%" (
+    echo [EROARE] Exista deja un folder python_env fara python.exe. Verificati manual instalarea.
+    pause
+    exit /b 1
+)
 
 set "PY_DIR="
 for /f "delims=" %%F in ('dir /s /b .\wp_temp\python.exe 2^>nul') do (
@@ -76,7 +81,12 @@ echo 2. Actualizare pip ^(folosind Python portabil^)...
 
 echo.
 echo 3. Instalare librarii necesare pentru aplicatie...
-".\%PYTHON_DIR%\python.exe" -m pip install Pillow PyMuPDF tkinterdnd2 PyKCS11 endesive cryptography attrs
+".\%PYTHON_DIR%\python.exe" -m pip install -r requirements.txt
+if errorlevel 1 (
+    echo [EROARE] Instalarea dependintelor a esuat.
+    pause
+    exit /b 1
+)
 
 echo.
 echo =======================================
