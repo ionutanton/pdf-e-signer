@@ -6,7 +6,7 @@ import os
 import re
 import tempfile
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from io import BytesIO
 from pathlib import Path
 
@@ -34,6 +34,8 @@ class SigningTask:
     box: tuple
     source_hash: bytes
     turn: int = 0  # rotație orară suplimentară, raportată la ecran
+    repaired_path: str = ""
+    repaired_hash: bytes = b""
 
 
 @dataclass(frozen=True)
@@ -57,7 +59,83 @@ def _read_source(task):
     data = Path(task.pdf_path).read_bytes()
     if fingerprint(data) != task.source_hash:
         raise ValueError("Fișierul s-a schimbat după selecție. Reîncărcați și redesenați chenarul.")
+    if task.repaired_path:
+        data = Path(task.repaired_path).read_bytes()
+        if fingerprint(data) != task.repaired_hash:
+            raise ValueError("Copia reparată a fost modificată. Verificați documentul din nou.")
     return data
+
+
+class RepairablePageMode(ValueError):
+    """Numai declarația duplicată de afișare din catalogul unei planșe nesemnate."""
+
+
+def _correct_page_mode(data):
+    if b"/ByteRange" in data:
+        raise ValueError("Reparare exclusă. Documentul conține indicii de semnare.")
+    first = b"/PageMode /UseOC"
+    second = b"/PageMode /UseThumbs"
+    if (data.count(b"/PageMode") != 2 or data.count(first) != 1 or data.count(second) != 1
+            or data.index(first) >= data.index(second)):
+        raise ValueError("Structură /PageMode necunoscută. Reexportați PDF-ul din aplicația sursă.")
+    with fitz.open(stream=data, filetype="pdf") as doc:
+        if (doc.needs_pass or doc.is_repaired or doc.version_count != 1
+                or doc.get_sigflags() > 0
+                or any(k in doc.xref_get_keys(doc.pdf_catalog()) for k in ("AcroForm", "Perms"))
+                or any(w.field_type == fitz.PDF_WIDGET_TYPE_SIGNATURE for pg in doc for w in pg.widgets())):
+            raise ValueError("Reparare exclusă pentru PDF-uri semnate, cu formulare, revizii sau structură incertă.")
+        root = doc.pdf_catalog()
+        # Ambele declarații trebuie să fie în obiectul catalog, nu în conținutul paginii.
+        start = re.search(rb"(?m)^" + str(root).encode() + rb" 0 obj\s*<<\s*/Type\s*/Catalog\b", data)
+        if not start or not (start.end() < data.index(first) < data.index(second) < data.find(b"endobj", start.end())):
+            raise ValueError("Nu se poate confirma locul dublurii în catalog.")
+        fixed = data.replace(first, b" " * len(first))
+        reader = PdfFileReader(BytesIO(fixed), strict=True)
+        if reader.embedded_signatures or str(reader.root["/PageMode"]) != "/UseThumbs":
+            raise ValueError("Nu se poate confirma că PDF-ul este nesemnat și reparabil.")
+        with fitz.open(stream=fixed, filetype="pdf") as result:
+            keys = set(doc.xref_get_keys(root))
+            if (result.is_repaired or len(doc) != len(result) or result.pdf_catalog() != root
+                    or set(result.xref_get_keys(root)) != keys
+                    or any(doc.xref_get_key(root, k) != result.xref_get_key(root, k) for k in keys)):
+                raise ValueError("Catalogul diferă după corecție.")
+            for before, after in zip(doc, result):
+                scale = min(1.5, 4096 / max(before.rect.width, before.rect.height))
+                matrix = fitz.Matrix(scale, scale)
+                if (before.rect != after.rect or before.get_pixmap(matrix=matrix).digest
+                        != after.get_pixmap(matrix=matrix).digest):
+                    raise ValueError("Aspectul paginii diferă după corecție.")
+    return fixed
+
+
+def prepare_for_review(task, settings, cert_der):
+    try:
+        return prepare(task, settings, cert_der)
+    except PdfStrictReadError as exc:
+        if task.repaired_path or "Multiple definitions in dictionary" not in str(exc) or not str(exc).endswith("key /PageMode"):
+            raise
+        _correct_page_mode(_read_source(task))
+        raise RepairablePageMode("Opțiunea de afișare /PageMode apare de două ori. "
+                                 "Puteți repara o copie nesemnată.") from exc
+
+
+def repair_copy(task):
+    if task.repaired_path:
+        raise ValueError("Există deja o copie reparată.")
+    fixed = _correct_page_mode(_read_source(task))
+    path = Path(task.pdf_path)
+    folder = path.parent / "Reparate"
+    folder.mkdir(exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=folder, suffix=".tmp", delete=False) as handle:
+        temp = Path(handle.name)
+    try:
+        temp.write_bytes(fixed)
+        if temp.read_bytes() != fixed:
+            raise ValueError("Copia salvată nu corespunde corecției.")
+        dest = _publish(temp, folder, path.stem, "_reparat")
+    finally:
+        temp.unlink(missing_ok=True)
+    return replace(task, repaired_path=str(dest), repaired_hash=fingerprint(fixed))
 
 
 def certificate_name(cert_der):
@@ -176,8 +254,10 @@ def _appearance(data, task, field):
             raise ValueError("Câmp fără aspect vizibil.")
         rect = fitz.Rect(task.box)
         image = render(page, rect)
-        margin = min(24, rect.height * .25)
-        detail = render(page, (rect + (-margin, -margin, margin, margin)) & page.rect)
+        w, h = rect.width * 3, rect.height * 3
+        x = max(0, min(rect.x0 - rect.width, page.rect.width - w))
+        y = max(0, min(rect.y0 - rect.height, page.rect.height - h))
+        detail = render(page, fitz.Rect(x, y, x+w, y+h) & page.rect, 960, 540)
         return image, detail
 
 
@@ -266,9 +346,9 @@ def _verify_result(plan, data, source):
         raise ValueError("Aspectul rezultat diferă de cel aprobat.")
 
 
-def _publish(temp, folder, stem):
+def _publish(temp, folder, stem, suffix="_semnat"):
     for n in range(1, 10001):
-        dest = folder / (f"{stem}_semnat" + (f"_{n}" if n > 1 else "") + ".pdf")
+        dest = folder / (f"{stem}{suffix}" + (f"_{n}" if n > 1 else "") + ".pdf")
         try:
             if os.name == "nt":
                 os.rename(temp, dest)  # Windows refuză înlocuirea destinației.

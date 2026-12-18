@@ -15,6 +15,7 @@ from PIL import Image, ImageChops
 
 from pdf_signing import SigningTask, fingerprint, prepare, sign_prepared
 from signature_layout import Viewport, stamp_pdf
+from pdf_signing import prepare_for_review, repair_copy, RepairablePageMode
 
 SETTINGS = dict(contact="", location="București", reason="Aprobat", bg_color="#4abfff",
                 outline_color="#09203d", border=0, display_cn=True, display_date=False,
@@ -52,6 +53,14 @@ def fixture(spec, rotation, inherited=False):
             doc.update_stream(x, (cm + "\n0 0 5 5 re f\n").encode())
             page.set_contents(x)
         return doc.tobytes()
+
+
+def duplicate_page_mode():
+    with fitz.open() as doc:
+        doc.new_page()
+        doc.xref_set_key(doc.pdf_catalog(), "Dummy", "/" + "X"*60)
+        marker = b"/Dummy/" + b"X"*60
+        return doc.tobytes().replace(marker, b"/PageMode /UseOC /PageMode /UseThumbs".ljust(len(marker)))
 
 
 class TestSigner:
@@ -109,6 +118,24 @@ def inspect_render(im, rect, visible):
 
 
 class SigningTests(unittest.TestCase):
+    def test_auto_font(self):
+        def measure(w, h, **options):
+            data = stamp_pdf(w, h, dict(SETTINGS, **options), "Ștefan Popescu", dt.datetime.now())
+            with fitz.open(stream=data, filetype="pdf") as doc:
+                page = doc[0]
+                spans = [s for b in page.get_text("dict")["blocks"]
+                         for line in b["lines"] for s in line["spans"]]
+                self.assertEqual(" ".join(s["text"] for s in spans), "Ștefan Popescu")
+                for span in spans:
+                    self.assertTrue(page.rect.contains(fitz.Rect(span["bbox"])))
+                return spans[0]["size"]
+        self.assertLess(measure(45, 50), measure(160, 50))
+        self.assertLess(measure(160, 15), measure(160, 50))
+        self.assertEqual(measure(400, 200), 36)
+        self.assertEqual(measure(200, 80, auto_font=False), 10)
+        with self.assertRaisesRegex(ValueError, "4 pt"):
+            measure(10, 10)
+
     @classmethod
     def setUpClass(cls):
         cls.token = TestSigner()
@@ -122,6 +149,34 @@ class SigningTests(unittest.TestCase):
         self.path.write_bytes(data)
         return SigningTask(str(self.path), 0, tuple(box), fingerprint(data), turn)
 
+    def test_repair(self):
+        original = duplicate_page_mode()
+        task = self.task(original)
+        with self.assertRaises(RepairablePageMode):
+            prepare_for_review(task, SETTINGS, self.token.cert_der)
+        repaired = repair_copy(task)
+        copy = Path(repaired.repaired_path)
+        self.assertNotEqual(repair_copy(task).repaired_path, str(copy))
+        self.assertEqual(self.path.read_bytes(), original)
+        self.assertEqual(copy.read_bytes(), original.replace(b"/PageMode /UseOC", b" "*16))
+        plan = prepare_for_review(repaired, SETTINGS, self.token.cert_der)
+        signed = sign_prepared(plan, self.token).read_bytes()
+        self.assertTrue(signed.startswith(copy.read_bytes()))
+        calls = self.token.calls
+        copy.write_bytes(b"changed")
+        with self.assertRaisesRegex(ValueError, "modificată"):
+            sign_prepared(plan, self.token)
+        self.assertEqual(calls, self.token.calls)
+        self.path.write_bytes(b"changed")
+        with self.assertRaisesRegex(ValueError, "schimbat"):
+            repair_copy(task)
+        # Reintroducem dublura într-o copie de test cu o revizie semnată.
+        already_signed = original + signed[len(original):]
+        with self.assertRaisesRegex(ValueError, "exclusă"):
+            repair_copy(self.task(already_signed))
+        self.assertEqual(self.path.read_bytes(), already_signed)
+        self.assertEqual(len(list(copy.parent.glob("*.pdf"))), 2)
+
     def verify_case(self, data, x, y):
         with fitz.open(stream=data, filetype="pdf") as doc:
             v = doc[0].rect
@@ -129,7 +184,8 @@ class SigningTests(unittest.TestCase):
         rect = fitz.Rect(l, t, l+160, t+60)
         task = self.task(data, rect)
         calls = self.token.calls
-        prepared = prepare(task, SETTINGS, self.token.cert_der)
+        # inspect_render folosește textul fix din stânga sus ca reper de orientare.
+        prepared = prepare(task, dict(SETTINGS, auto_font=False), self.token.cert_der)
         self.assertEqual(self.token.calls, calls)
         output = sign_prepared(prepared, self.token)
         self.assertEqual(self.token.calls, calls+1)
@@ -172,7 +228,7 @@ class SigningTests(unittest.TestCase):
             prepare(task, dict(settings, image_path=""), self.token.cert_der)
         stamp = stamp_pdf(200, 80, settings, "Ștefan Țăran", dt.datetime.now())
         with fitz.open(stream=stamp, filetype="pdf") as doc:
-            self.assertIn("Ștefan Țăran", doc[0].get_text())
+            self.assertIn("Ștefan Țăran", " ".join(doc[0].get_text().split()))
             self.assertIn("București", doc[0].get_text())
 
     def certified(self, permission, lock=False):

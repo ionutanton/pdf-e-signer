@@ -1,29 +1,26 @@
-# PDF e-Sign · Semnătură Digitală PDF Pro
+# PDF e-Sign v1.04
 
-**Semnează un lot de planșe și documente PDF cu un singur PIN.** Alegi pagina și poziția semnăturii pentru fiecare fișier, verifici cartușele și confirmi lotul. Aplicația salvează copiile în folderul `Semnate` de lângă fiecare original.
+Semnează un lot de planșe și documente PDF cu un singur PIN. Alege poziția semnăturii, verifică fiecare cartuș și salvează copiile în folderul `Semnate` de lângă fiecare original.
 
-PDF e-Sign este o aplicație desktop pentru arhitecți și proiectanți care pregătesc documentații D.T.A.C., P.Th. sau ISU. Ai nevoie de un token cu driver PKCS#11 și de un certificat RSA. Documentele sunt procesate local.
+**[Descarcă PDF e-Sign v1.04 pentru Windows și Linux (ZIP)](https://github.com/ionutanton/pdf-e-signer/releases/download/v1.04/pdf-e-sign-v1.04.zip)** · [Pagina versiunii v1.04](https://github.com/ionutanton/pdf-e-signer/releases/tag/v1.04)
 
-[Descarcă PDF e-Sign v1.03](https://github.com/ionutanton/pdf-e-signer/releases/tag/v1.03) · [Instalare](#instalare) · [Semnarea unui lot](#semnarea-unui-lot) · [Documente deja semnate](#documente-deja-semnate)
+[Instalare](#instalare) · [Semnarea unui lot](#semnarea-unui-lot) · [Navigare](#navigare) · [Repararea documentelor blocate](#repararea-documentelor-blocate) · [Documente deja semnate](#documente-deja-semnate)
 
-## Noutăți în v1.03
+Aplicația procesează documentele local. Ai nevoie de un token USB cu driver PKCS#11 și un certificat RSA.
 
-- **Poziționare pe planșe CAD.** Textul, sigla și conturul fac parte din același câmp PDF. Aplicația ține cont de rotația foii, decupaj, originea coordonatelor și scara paginii. Poți roti manual semnătura în pași de 90°.
-- **Semnare incrementală.** Aplicația adaugă o revizie PDF și verifică integritatea semnăturilor anterioare înainte și după semnare.
-- **Verificare înainte de PIN.** Vezi un detaliu al semnăturii pentru fiecare document pregătit și poți identifica fișierele blocate sau fără chenar.
-- **Salvare fără suprascriere.** Aplicația verifică rezultatul într-un fișier temporar. Dacă `A01_semnat.pdf` există deja, următoarea copie primește numele `A01_semnat_2.pdf`.
+## Noutăți în v1.04
 
-![Fereastra de verificare v1.03 cu patru planșe pregătite, una fără chenar și câmpul PIN centrat](pdf-e-sign-v1.03.png)
-
-*Exemplu cu date fictive. Pentru a include și planșa A05, apasă **Înapoi** și desenează chenarul pe acea planșă.*
+- **Poziționare pe planșe.** Mărește zona cartușului, rotește vizualizarea paginii și ajustează chenarul. Textul se adaptează automat la spațiul disponibil.
+- **Copiere după format.** Grupează planșele de aceleași dimensiuni și aplică poziția semnăturii pe documentele bifate.
+- **Verificare înainte de PIN.** Parcurge documentele cu săgețile sau rotița. Vezi zona din jurul semnăturii, eventualele suprapuneri și motivul fiecărei blocări.
+- **Recuperare și raportare.** Repară în copii o eroare cunoscută de afișare PDF, reia doar documentele eșuate și exportă rezultatele în CSV.
 
 ## Instalare
 
-Instalează driverul PKCS#11 furnizat pentru tokenul tău. Descarcă arhiva versiunii dorite sau clonează proiectul. Instalatorul are nevoie de acces la internet pentru descărcarea dependențelor.
+Instalează driverul PKCS#11 al tokenului și extrage arhiva ZIP într-un folder local. Instalatorul descarcă dependențele de pe internet.
 
-> **Actualizare de la v1.02**
->
-> Închide aplicația și copiază toate fișierele v1.03 în folderul ei. Păstrează `signature_settings.json` și `python_env`. Rulează din nou instalatorul pentru a instala pyHanko. Fișierele `pdf_signing.py`, `signature_layout.py` și `requirements.txt` trebuie să fie lângă `pdf-e-sign.py`.
+> **Actualizare de la o versiune anterioară**
+> Închide aplicația, copiază fișierele din arhivă peste versiunea instalată și rulează din nou instalatorul. Păstrează `signature_settings.json` și folderul `python_env`.
 
 ### Windows
 
@@ -45,15 +42,41 @@ Mulțumiri lui **Dan Stoian** pentru contribuția la dezvoltarea și testarea su
 
 ## Semnarea unui lot
 
-1. **Adaugă PDF-urile** prin glisare în fereastră sau cu butonul **Adaugă**.
-2. **Alege poziția** pe fiecare document. Mergi la pagina dorită și trasează chenarul sau apasă pe un câmp de semnătură liber, marcat cu verde. Poți pregăti o singură semnătură nouă per PDF în același lot. Redesenarea chenarului înlocuiește selecția anterioară.
-3. **Ajustează aspectul** din **Setări aspect semnătură**. Alege ce apare lângă numele din certificat, inclusiv data, motivul, locația și datele de contact. Poți ajusta mărimea textului, culorile, conturul și sigla. Textul este vectorial și acceptă diacritice românești. Dacă desenul este orientat lateral, apasă **↻ Semnătură** până obții orientarea dorită.
-4. **Selectează certificatul.** Conectează tokenul, alege driverul și apasă **Citește certificate (fără PIN)**. Verifică numele titularului.
-5. **Apasă Verifică lotul și semnează.** Selectează fiecare rând pentru a vedea detaliul pregătit sau motivul blocării. Folosește **Înapoi** pentru corecții.
-6. **Introdu PIN-ul** în câmpul central. Caracterele sunt mascate. Conturul verde indică faptul că ai completat câmpul. Tokenul verifică PIN-ul după ce apeși **Semnează**. Dacă lotul este incomplet, aplicația cere confirmare înainte de a continua cu documentele pregătite.
-7. **Verifică rezultatele** în subfolderul `Semnate` al fiecărui director sursă. Fișierele originale rămân intacte.
+1. **Adaugă PDF-urile** prin glisare sau cu butonul **Adaugă**. Conectează tokenul, alege driverul, apasă **Citește certificate (fără PIN)** și verifică numele titularului.
+2. **Alege pagina.** Dacă planșa este orientată lateral, apasă **Rotire pagină** înainte de a desena. Rotația schimbă doar vizualizarea. Chenarele existente rămân fixate pe planșă.
+3. **Trasează chenarul** sau selectează un câmp liber marcat cu verde. Trage din interior pentru a muta chenarul și de un colț pentru a-l redimensiona. Un chenar nou îl înlocuiește pe cel anterior, inclusiv pe altă pagină din același PDF.
+4. **Ajustează aspectul** din **Setări aspect semnătură**. Poți alege textul, sigla, culorile și conturul. Opțiunea **Adaptează textul la chenar** alege cel mai mare font care încape între 4 și 36 pt. Debifeaz-o pentru o mărime fixă.
+5. **Copiază poziția**, dacă ai mai multe planșe similare. Lista le grupează după dimensiunile primei pagini, rotunjite la milimetru, separat pe orientări. Alege un format sau bifează individual fișierele și apasă **Aplică la bifate**. Se copiază numărul paginii, poziția față de colțul stânga-sus, dimensiunile și orientarea semnăturii. Dacă pagina lipsește sau chenarul nu încape, primești un avertisment și poziția anterioară se păstrează.
+6. **Apasă Verifică lotul și semnează.** Selectează fiecare document pentru a vedea cartușul sau motivul blocării. Detaliul acoperă de trei ori lățimea și de trei ori înălțimea semnăturii, în limita foii. Folosește **Înapoi** pentru corecții.
+7. **Introdu PIN-ul și apasă Semnează.** Dacă lotul este incomplet, confirmă separat continuarea cu documentele pregătite. Verifică rezultatele în `Semnate`. Dacă `A01_semnat.pdf` există, următoarea copie va fi `A01_semnat_2.pdf`.
+
+> **Bifele controlează doar copierea poziției.** Verificarea lotului include toate documentele cu chenar. Debifarea unui PDF care are deja chenar nu îl exclude de la semnare.
+
+## Navigare
+
+| Unde | Comandă | Rezultat |
+|---|---|---|
+| Lista principală și verificarea lotului | ↑ / ↓ sau rotița mouse-ului | Selectează documentul anterior sau următor |
+| Previzualizare | Rotița mouse-ului | Derulează planșa mărită sau schimbă pagina când aceasta încape pe verticală |
+| Previzualizare | Ctrl + rotiță | Mărește sau micșorează în jurul cursorului |
+| Previzualizare | Trage cu butonul drept sau cel din mijloc | Deplasează planșa |
+| Previzualizare | Încadrează pagina | Readuce întreaga pagină în fereastră |
+| Previzualizare | Rotire pagină | Rotește vizualizarea cu 90° în sens orar |
+| PDF cu mai multe pagini | Bara verticală din dreapta | Trece direct la altă pagină |
+
+## Reluare și raport CSV
+
+După corecții, apasă **Reia eșuate** pentru a verifica din nou doar fișierele blocate sau eșuate din ultimul lot. **Raport CSV** salvează sursa, pagina, starea, rezultatul, eroarea și calea copiei reparate. Exportă raportul înainte să începi un lot nou sau să închizi aplicația.
+
+## Repararea documentelor blocate
+
+Dacă verificarea identifică două declarații de afișare incompatibile `/PageMode` (`/UseOC` urmată de `/UseThumbs`), rândul apare ca **Blocat · reparabil**. **Reparare automată cu notificare** este bifată implicit la pornire. Pentru reparare manuală, debifează opțiunea înainte de verificare și apasă **Repară documentele blocate** în fereastra de verificare.
+
+Aplicația păstrează originalul, compară aspectul paginilor și salvează o copie nesemnată în `Reparate` lângă original, fără suprascriere. Exclude PDF-urile deja semnate, criptate, cu formulare sau revizii multiple. Celelalte erori rămân vizibile. Verifică rezultatul marcat **Pregătit · copie reparată** înainte de PIN. Copia rămâne pe disc și dacă renunți la semnare. Fișierul semnat ajunge în `Semnate` lângă original. CSV-ul include separat calea copiei reparate.
 
 ## Documente deja semnate
+
+Aplicația adaugă o revizie PDF și verifică integritatea semnăturilor anterioare înainte și după semnare. Conturul portocaliu marchează câmpurile de semnătură deja folosite. O imagine lipită pe pagină fără câmp PDF nu este detectată ca semnătură.
 
 Dacă primești o planșă semnată de un colaborator, folosește PDF-ul original primit de la acesta. Pentru un document certificat care permite completarea formularelor, alege un câmp de semnătură liber existent.
 
@@ -86,12 +109,12 @@ Am creat PDF e-Sign pentru a reduce timpul petrecut cu semnarea documentațiilor
 
 Acest proiect este licențiat sub **[Creative Commons Attribution-NonCommercial 4.0 International (CC BY-NC 4.0)](https://creativecommons.org/licenses/by-nc/4.0/deed.ro)**.
 
-**Pe scurt, ai libertatea să:**
+### Drepturi
 
 - **Partajezi** — să copiezi și să redistribui materialul în orice mediu sau format.
 - **Adaptezi** — să remixezi, să transformi și să construiești pe baza materialului.
 
-**Sub următoarele condiții:**
+### Condiții
 
 - 👤 **Atribuire** — Trebuie să oferi creditul corespunzător, să oferi un link către licență și să indici dacă ai făcut modificări.
 - 🚫 **Necomercial** — Nu poți utiliza materialul în scopuri comerciale.

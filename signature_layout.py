@@ -14,11 +14,32 @@ from pyhanko.pdf_utils.reader import PdfFileReader
 class Viewport:
     offset: tuple
     pixels: tuple
-    points: tuple
+    points: tuple  # dimensiuni după rotirea vizualizării
+    rotation: int = 0
+
+    @staticmethod
+    def _rotate(coords, width, height, angle):
+        # Coordonatele PDF vizuale rămân independente de rotația ferestrei.
+        def point(x, y):
+            if angle == 90:
+                return height-y, x
+            if angle == 180:
+                return width-x, height-y
+            if angle == 270:
+                return y, width-x
+            return x, y
+
+        x, y = point(*coords[:2])
+        if len(coords) == 2:
+            return x, y
+        u, v = point(*coords[2:])
+        return min(x,u), min(y,v), max(x,u), max(y,v)
 
     def to_screen(self, box):
+        source = self.points[::-1] if self.rotation % 180 else self.points
+        rotated = self._rotate(tuple(box), *source, self.rotation)
         return tuple(self.offset[i % 2] + v * self.pixels[i % 2] / self.points[i % 2]
-                     for i, v in enumerate(box))
+                     for i, v in enumerate(rotated))
 
     def selection(self, start, end):
         rect = fitz.Rect(*start, *end).normalize()
@@ -26,8 +47,9 @@ class Viewport:
         w, h = self.pixels
         if rect.is_empty or not fitz.Rect(x, y, x + w, y + h).contains(rect):
             raise ValueError("Desenați un chenar complet în interiorul foii.")
-        return tuple((v - self.offset[i % 2]) * self.points[i % 2] / self.pixels[i % 2]
-                     for i, v in enumerate(rect))
+        rotated = tuple((v - self.offset[i % 2]) * self.points[i % 2] / self.pixels[i % 2]
+                        for i, v in enumerate(rect))
+        return self._rotate(rotated, *self.points, -self.rotation % 360)
 
 
 def to_pdf(page, rect):
@@ -103,7 +125,7 @@ def _wrap(font, lines, width, size):
                 current = attempt
             else:
                 if not current or font.text_length(word, fontsize=size) > width:
-                    raise ValueError("Text prea lat. Măriți chenarul sau micșorați fontul.")
+                    return None
                 result.append(current)
                 current = word
         if current:
@@ -151,11 +173,30 @@ def stamp_pdf(width, height, settings, name, when):
             font = fitz.Font("helv")
             page.insert_font(fontname="StampFont", fontbuffer=font.buffer)
             available = width - pad - left
-            rows = _wrap(font, lines, available, size)
-            step = size * max(float(settings["linespacing"]), 1.2)
-            y = pad + size * font.ascender
-            if y + (len(rows)-1)*step - font.descender*size > height - pad:
-                raise ValueError(f"Nu încap cele {len(rows)} rânduri. Măriți chenarul sau micșorați fontul.")
+            spacing = max(float(settings["linespacing"]), 1.2)
+            auto = settings.get("auto_font", True)
+            # Căutare binară în zecimi de punct. La mărirea fontului,
+            # numărul de rânduri necesare poate doar să crească.
+            low, high = (40, 360) if auto else (size * 10, size * 10)
+            best = None
+            while low <= high:
+                mid = (low + high) // 2
+                candidate = mid / 10
+                rows = _wrap(font, lines, available, candidate)
+                if rows:
+                    used = candidate * (font.ascender - font.descender + (len(rows)-1)*spacing)
+                    if used <= height - 2*pad:
+                        best = candidate, rows, used
+                        low = mid + 1
+                        continue
+                high = mid - 1
+            if best is None:
+                if auto:
+                    raise ValueError("Textul nu încape nici la 4 pt. Măriți chenarul sau reduceți textul.")
+                raise ValueError("Textul nu încape. Măriți chenarul sau activați dimensionarea automată.")
+            size, rows, used = best
+            step = size * spacing
+            y = ((height - used) / 2 if auto else pad) + size * font.ascender
             align = {"left": 0, "center": .5, "right": 1}[settings["textalign"]]
             for row in rows:
                 x = left + align * (available - font.text_length(row, fontsize=size))
