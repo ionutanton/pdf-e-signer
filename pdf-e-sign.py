@@ -66,7 +66,8 @@ if IS_WINDOWS:
         "certSIGN / Athena (acpkcs211.dll)": r"C:\Windows\System32\acpkcs211.dll",
         "certSIGN / Bit4Id (bit4xpki.dll)": r"C:\Windows\System32\bit4xpki.dll",
         "certSIGN / Oberthur (OcsCryptoki.dll)": r"C:\Windows\System32\OcsCryptoki.dll",
-        "CertDigital / Bit4Id (bit4xpki.dll)": r"C:\Windows\System32\bit4xpki.dll"
+        "CertDigital / Bit4Id (bit4xpki.dll)": r"C:\Windows\System32\bit4xpki.dll",
+        "mCrypto / TSP (lm_cryptoide_pkcs11.dll)": r"C:\Windows\System32\lm_cryptoide_pkcs11.dll"
     }
     DEFAULT_DLL = "Alfasign / SafeNet (eToken.dll)"
 else:
